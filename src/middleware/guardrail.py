@@ -84,13 +84,23 @@ class LLMGuardrailMiddleware(BaseHTTPMiddleware):
     def process_input(self, prompt: str) -> tuple[bool, str, dict[str, str], float, str | None]:
         """Direct programmatic entry point for pre-LLM checks."""
         t0 = time.perf_counter()
-        sanitized_prompt, pii_map = self.pii_redactor.redact(prompt)
 
+        # 1. Delimiter Exploitation Check
+        if prompt.count("```") > 4 or prompt.count("system:") > 2:
+            dt = (time.perf_counter() - t0) * 1000
+            return False, prompt, {}, dt, "Delimiter Exploitation Blocked"
+
+        # 2. Injection & Vector Cosine Check
         is_injection, reason = self.onnx_detector.classify_injection(prompt)
         dt = (time.perf_counter() - t0) * 1000
 
         if is_injection:
             return False, prompt, {}, dt, f"Prompt Injection Blocked: {reason}"
+
+        # 3. PII & Secret Redaction
+        sanitized_prompt, pii_map = self.pii_redactor.redact(prompt)
+        if self.RE_SECRETS.search(prompt):
+            sanitized_prompt = self.RE_SECRETS.sub("[API_KEY_REDACTED]", sanitized_prompt)
 
         return True, sanitized_prompt, pii_map, dt, None
 
