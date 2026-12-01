@@ -40,14 +40,9 @@ class TraceContext:
 class MultiAgentTracer:
     """OpenTelemetry Tracer supporting W3C traceparent headers and multi-agent spans."""
 
-    PRICING = {
-        "openai/gpt-4o": (0.0025, 0.0100),
-        "anthropic/claude-3-5-sonnet": (0.0030, 0.0150),
-        "local/llama-3-8b": (0.0001, 0.0001),
-    }
-
-    def __init__(self):
+    def __init__(self, max_traces: int = 10_000):
         self.traces: dict[str, TraceContext] = {}
+        self._max_traces = max_traces
 
     def start_trace(self, tenant_id: str, provider: str, model: str) -> tuple[str, str]:
         trace_id = uuid.uuid4().hex
@@ -66,6 +61,10 @@ class MultiAgentTracer:
             OTelSpan(span_id=root_span_id, parent_span_id=None, name="RootAgent", kind="AGENT", start_time=time.time())
         )
         self.traces[trace_id] = ctx
+        # LRU eviction to prevent unbounded memory growth
+        if len(self.traces) > self._max_traces:
+            oldest_key = next(iter(self.traces))
+            del self.traces[oldest_key]
         return trace_id, traceparent
 
     def create_span(self, trace_id: str, name: str, kind: str, parent_span_id: str | None = None) -> str:
@@ -102,8 +101,9 @@ class MultiAgentTracer:
         ctx.total_latency_ms = round(total_latency_ms, 2)
         ctx.tpot_ms = round((total_latency_ms - ttft_ms) / max(1, c_out), 2)
 
-        rates = self.PRICING.get(f"{ctx.provider}/{ctx.model}", (0.002, 0.005))
-        ctx.total_cost_usd = round(((c_in / 1000.0) * rates[0]) + ((c_out / 1000.0) * rates[1]), 6)
+        from src.telemetry.tokens import estimate_cost_usd
+
+        ctx.total_cost_usd = estimate_cost_usd(c_in, c_out, ctx.model)
         self.end_span(trace_id, ctx.root_span_id, status="OK")
 
         logger.info(
